@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
-import { getSession } from "@/lib/auth";
+import { getAdminSession } from "@/lib/admin-guard";
 
 export const dynamic = "force-dynamic";
 
@@ -54,7 +54,7 @@ function buildBuckets(period: Period, year: number): { key: string; label: strin
 }
 
 export async function GET(req: NextRequest) {
-  const session = await getSession();
+  const session = await getAdminSession();
   if (!session || session.role !== "ADMIN") {
     return NextResponse.json({ error: "Admin only" }, { status: 403 });
   }

@@ -1,12 +1,12 @@
 import { NextRequest, NextResponse } from "next/server";
-import { getSession } from "@/lib/auth";
+import { getAdminSession } from "@/lib/admin-guard";
 import { getSiteAccessMode, setSiteAccessMode } from "@/lib/site-mode";
 import { recordAdminActivity } from "@/lib/admin-activity";
 
 export const dynamic = "force-dynamic";
 
 async function requireAdmin() {
-  const session = await getSession();
+  const session = await getAdminSession();
   if (!session || session.role !== "ADMIN") return null;
   return session;
 }

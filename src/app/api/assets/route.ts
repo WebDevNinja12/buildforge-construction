@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
-import { getSession } from "@/lib/auth";
+import { getAdminSession } from "@/lib/admin-guard";
 import { recordAdminActivity } from "@/lib/admin-activity";
 import { getCategory } from "@/lib/service-categories";
 import { reservationHoldFee } from "@/lib/booking-rules";
@@ -71,7 +71,7 @@ export async function GET(req: NextRequest) {
 
 export async function POST(req: NextRequest) {
   try {
-    const session = await getSession();
+    const session = await getAdminSession();
     if (!session || session.role !== "ADMIN") {
       return NextResponse.json({ error: "Admin only" }, { status: 403 });
     }
@@ -166,7 +166,7 @@ export async function POST(req: NextRequest) {
 }
 
 export async function DELETE(req: NextRequest) {
-  const session = await getSession();
+  const session = await getAdminSession();
   if (!session || session.role !== "ADMIN") {
     return NextResponse.json({ error: "Admin only" }, { status: 403 });
   }

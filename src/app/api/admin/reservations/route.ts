@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
-import { getSession } from "@/lib/auth";
+import { getAdminSession } from "@/lib/admin-guard";
 import { recordAdminActivity } from "@/lib/admin-activity";
 import { healSchema } from "@/lib/schema-heal";
 import { cancelRefundSummary } from "@/lib/booking-rules";
@@ -8,7 +8,7 @@ import { cancelRefundSummary } from "@/lib/booking-rules";
 export const dynamic = "force-dynamic";
 
 async function requireAdmin() {
-  const session = await getSession();
+  const session = await getAdminSession();
   if (!session || session.role !== "ADMIN") return null;
   return session;
 }

@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { getSession } from "@/lib/auth";
+import { getAdminSession } from "@/lib/admin-guard";
 import { archiveSoldAsset, reopenAssetForSale } from "@/lib/asset-lifecycle";
 import { assertSuperAdmin } from "@/lib/super-admin";
 import { prisma } from "@/lib/prisma";
@@ -7,7 +7,7 @@ import { prisma } from "@/lib/prisma";
 export const dynamic = "force-dynamic";
 
 async function adminSession() {
-  const session = await getSession();
+  const session = await getAdminSession();
   if (!session || session.role !== "ADMIN") return null;
   if (!(session as any).email) {
     try {

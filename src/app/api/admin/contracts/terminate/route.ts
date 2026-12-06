@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { getSession } from "@/lib/auth";
+import { getAdminSession } from "@/lib/admin-guard";
 import { prisma } from "@/lib/prisma";
 import { assertSuperAdmin } from "@/lib/super-admin";
 import { recordAdminActivity } from "@/lib/admin-activity";
@@ -7,7 +7,7 @@ import { recordAdminActivity } from "@/lib/admin-activity";
 export const dynamic = "force-dynamic";
 
 export async function POST(req: NextRequest) {
-  const session = await getSession();
+  const session = await getAdminSession();
   if (!session || session.role !== "ADMIN") {
     return NextResponse.json({ error: "Admin only" }, { status: 403 });
   }
