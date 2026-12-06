@@ -1,18 +1,12 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
-import { getSession } from "@/lib/auth";
+import { requireAdminApi } from "@/lib/admin-guard";
 import { recordAdminActivity } from "@/lib/admin-activity";
 import { healSchema } from "@/lib/schema-heal";
 import { applyPaymentToReservation } from "@/lib/apply-payment";
 import { issueContractForUser } from "@/lib/contracts";
 
 export const dynamic = "force-dynamic";
-
-async function requireAdmin() {
-  const session = await getSession();
-  if (!session || session.role !== "ADMIN") return null;
-  return session;
-}
 
 function normalizeAction(body: Record<string, unknown>): "APPROVE" | "REJECT" | null {
   const raw = String(body.action || body.status || "")
@@ -89,11 +83,6 @@ async function processOne(
               ...(fully ? { expiresAt: null } : {}),
             } as any,
           });
-          if (fully) {
-            balanceNote += ` Tool hire fully paid (₦${totalPaid.toLocaleString("en-NG")}).`;
-          } else {
-            balanceNote += ` Tool paid ₦${totalPaid.toLocaleString("en-NG")}; balance ₦${Math.max(0, total - totalPaid).toLocaleString("en-NG")}.`;
-          }
         }
       } catch {
         await prisma.toolRental
@@ -179,8 +168,8 @@ async function processOne(
 }
 
 export async function GET(req: NextRequest) {
-  const admin = await requireAdmin();
-  if (!admin) return NextResponse.json({ error: "Admin only" }, { status: 403 });
+  const { error, session } = await requireAdminApi();
+  if (error) return error;
   await healSchema().catch(() => null);
   const status = new URL(req.url).searchParams.get("status");
   try {
@@ -213,8 +202,14 @@ export async function GET(req: NextRequest) {
 }
 
 export async function PATCH(req: NextRequest) {
-  const admin = await requireAdmin();
-  if (!admin) return NextResponse.json({ error: "Admin only" }, { status: 403 });
+  const { error, session } = await requireAdminApi();
+  if (error || !session) return error || NextResponse.json({ error: "Admin only" }, { status: 403 });
+
+  const admin = {
+    id: session.id,
+    email: "email" in session ? session.email : null,
+    name: "name" in session ? session.name : null,
+  };
 
   try {
     await healSchema().catch(() => null);
