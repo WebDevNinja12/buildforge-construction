@@ -1,13 +1,13 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
-import { getSession } from "@/lib/auth";
 import bcrypt from "bcryptjs";
 import { placeRegistrationCooldown } from "@/lib/registration-cooldown";
+import { requireAdminApi } from "@/lib/admin-guard";
 
 async function requireAdmin() {
-  const session = await getSession();
-  if (!session || session.role !== "ADMIN") return null;
-  return session;
+  const { error, session } = await requireAdminApi();
+  if (error || !session) return null;
+  return session as { id: string; email?: string | null; name?: string | null; role: string };
 }
 
 async function log(
@@ -25,7 +25,6 @@ async function log(
   }
 }
 
-/** Fully remove a client and related records; free email for later re-use after cooldown. */
 async function wipeClientData(userId: string) {
   await prisma.notification.deleteMany({ where: { userId } });
   await prisma.userDocument.deleteMany({ where: { userId } });
@@ -34,7 +33,6 @@ async function wipeClientData(userId: string) {
   await prisma.reservation.deleteMany({ where: { userId } });
   await prisma.toolRental.deleteMany({ where: { userId } });
   await prisma.hireRequest.deleteMany({ where: { userId } });
-  // Projects owned as client — remove or detach
   await prisma.project.deleteMany({ where: { clientId: userId } }).catch(() => null);
   await prisma.user.delete({ where: { id: userId } });
 }
@@ -150,7 +148,7 @@ export async function PATCH(req: NextRequest) {
   if (!admin) return NextResponse.json({ error: "Admin only" }, { status: 403 });
   try {
     const body = await req.json();
-    const { id, action, status, verificationNote, archiveReason, reservationAction } = body;
+    const { id, action, status, verificationNote, archiveReason } = body;
     if (!id) return NextResponse.json({ error: "id required" }, { status: 400 });
 
     const before = await prisma.user.findUnique({ where: { id } });
@@ -201,15 +199,17 @@ export async function PATCH(req: NextRequest) {
 
     const user = await prisma.user.update({ where: { id }, data });
 
-    await prisma.notification.create({
-      data: {
-        userId: id,
-        title: "Account update",
-        body: `Your account was updated by admin. Status: ${user.status} / ${user.verificationStatus}.`,
-        type: "VERIFICATION",
-        link: "/dashboard",
-      },
-    }).catch(() => null);
+    await prisma.notification
+      .create({
+        data: {
+          userId: id,
+          title: "Account update",
+          body: `Your account was updated by admin. Status: ${user.status} / ${user.verificationStatus}.`,
+          type: "VERIFICATION",
+          link: "/dashboard",
+        },
+      })
+      .catch(() => null);
 
     await log(
       admin.id,
@@ -229,12 +229,6 @@ export async function PATCH(req: NextRequest) {
   }
 }
 
-/**
- * DELETE client:
- * - Always wipes all related data (reservations, payments, docs, etc.)
- * - Places 72-hour cooldown on email + phone before the same details can register again
- * - After 72h, re-registration creates a brand-new user
- */
 export async function DELETE(req: NextRequest) {
   const admin = await requireAdmin();
   if (!admin) return NextResponse.json({ error: "Admin only" }, { status: 403 });
@@ -253,7 +247,6 @@ export async function DELETE(req: NextRequest) {
     const email = target.email;
     const phone = target.phone;
 
-    // Block re-use of same contact details for 72 hours
     const cooldown = await placeRegistrationCooldown({
       email,
       phone,
@@ -279,7 +272,7 @@ export async function DELETE(req: NextRequest) {
       ok: true,
       wiped: true,
       message:
-        "Customer and all related data removed. The same email/phone cannot register again for 72 hours. After that, registration is treated as a new user.",
+        "Customer and all related data removed. The same email/phone cannot register again for 72 hours.",
       cooldownUntil: cooldown.expiresAt,
     });
   } catch (e) {
