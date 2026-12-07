@@ -1,17 +1,11 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
-import { getSession } from "@/lib/auth";
+import { requireAdminApi } from "@/lib/admin-guard";
 import { recordAdminActivity } from "@/lib/admin-activity";
 import { healSchema } from "@/lib/schema-heal";
 import { cancelRefundSummary } from "@/lib/booking-rules";
 
 export const dynamic = "force-dynamic";
-
-async function requireAdmin() {
-  const session = await getSession();
-  if (!session || session.role !== "ADMIN") return null;
-  return session;
-}
 
 function normalizeAction(body: Record<string, unknown>): string | null {
   const raw = String(body.action || body.status || "")
@@ -37,14 +31,6 @@ async function cancelOne(
     },
   });
   if (!reservation) return { id, ok: false, error: "Not found" };
-
-  if (!["PENDING", "CONFIRMED", "ACTIVE"].includes(reservation.status)) {
-    if (reservation.status === "FULLY_PAID" || reservation.status === "COMPLETED") {
-      // still allow admin cancel with refund options
-    } else if (reservation.status === "CANCELLED" || reservation.status === "EXPIRED") {
-      return { id, ok: false, error: `Already ${reservation.status}` };
-    }
-  }
 
   const totalPaid = (reservation.payments || []).reduce(
     (s, p) => s + Number(p.amount || 0),
@@ -118,29 +104,15 @@ async function cancelOne(
     action: "RESERVATION_CANCEL",
     entity: "Reservation",
     entityId: id,
-    details: {
-      refundMode,
-      totalPaid,
-      deducted,
-      refundAmount,
-      reason: cancelReason.slice(0, 200),
-    },
+    details: { refundMode, totalPaid, deducted, refundAmount },
   }).catch(() => null);
 
-  return {
-    id,
-    ok: true,
-    status: "CANCELLED",
-    refundMode,
-    totalPaid,
-    deducted,
-    refundAmount,
-  };
+  return { id, ok: true, status: "CANCELLED", refundMode, totalPaid, deducted, refundAmount };
 }
 
 export async function GET() {
-  const admin = await requireAdmin();
-  if (!admin) return NextResponse.json({ error: "Admin only" }, { status: 403 });
+  const { error } = await requireAdminApi();
+  if (error) return error;
   await healSchema().catch(() => null);
   try {
     const reservations = await prisma.reservation.findMany({
@@ -170,8 +142,14 @@ export async function GET() {
 }
 
 export async function PATCH(req: NextRequest) {
-  const admin = await requireAdmin();
-  if (!admin) return NextResponse.json({ error: "Admin only" }, { status: 403 });
+  const { error, session } = await requireAdminApi();
+  if (error || !session) return error || NextResponse.json({ error: "Admin only" }, { status: 403 });
+
+  const admin = {
+    id: session.id,
+    email: "email" in session ? session.email : null,
+    name: "name" in session ? session.name : null,
+  };
 
   try {
     await healSchema().catch(() => null);
@@ -185,48 +163,43 @@ export async function PATCH(req: NextRequest) {
 
     if (!action) {
       return NextResponse.json(
-        {
-          error: "action required",
-          hint: "ACCEPT | CANCEL | CLEANUP | MARK_REFUND, with id or ids[]",
-        },
+        { error: "action required", hint: "ACCEPT | CANCEL | CLEANUP | MARK_REFUND" },
         { status: 400 }
       );
     }
-
     if (!ids.length) {
       return NextResponse.json({ error: "id or ids required" }, { status: 400 });
     }
 
-    if (action === "MARK_REFUND") {
+    if (action === "ACCEPT") {
+      const id = ids[0];
+      const reservation = await prisma.reservation.findUnique({ where: { id } });
+      if (!reservation) return NextResponse.json({ error: "Not found" }, { status: 404 });
+      if (reservation.status !== "PENDING") {
+        return NextResponse.json(
+          { error: `Only PENDING can be accepted (now ${reservation.status})` },
+          { status: 400 }
+        );
+      }
+      await prisma.reservation.update({ where: { id }, data: { status: "CONFIRMED" } });
+      await recordAdminActivity({
+        adminId: admin.id,
+        adminEmail: admin.email,
+        adminName: admin.name,
+        action: "RESERVATION_ACCEPT",
+        entity: "Reservation",
+        entityId: id,
+      }).catch(() => null);
+      return NextResponse.json({ ok: true, message: "Reservation accepted", status: "CONFIRMED" });
+    }
+
+    if (action === "CANCEL") {
+      const reason = String(body.reason || "Cancelled by admin").trim();
+      const refundMode =
+        String(body.refundMode || "DEDUCT_10").toUpperCase() === "FULL" ? "FULL" : "DEDUCT_10";
       const results = [];
       for (const id of ids) {
-        const r = await prisma.reservation.findUnique({ where: { id } });
-        if (!r) {
-          results.push({ id, ok: false, error: "Not found" });
-          continue;
-        }
-        const st = String(r.status || "").toUpperCase();
-        if (!["CANCELLED", "REJECTED", "EXPIRED"].includes(st)) {
-          results.push({ id, ok: false, error: `Not a cancelled record (${st})` });
-          continue;
-        }
-        const reason =
-          String(body.reason || "").trim() ||
-          `${r.cancelReason || "Cancelled"}\n[Refund processed ${new Date().toISOString().slice(0, 10)}]`;
-        await prisma.reservation.update({
-          where: { id },
-          data: { cancelReason: reason.slice(0, 900) },
-        });
-        await recordAdminActivity({
-          adminId: admin.id,
-          adminEmail: admin.email,
-          adminName: admin.name,
-          action: "REFUND_MARKED",
-          entity: "Reservation",
-          entityId: id,
-          details: { reason: reason.slice(0, 200) },
-        }).catch(() => null);
-        results.push({ id, ok: true });
+        results.push(await cancelOne(admin, id, reason, refundMode));
       }
       return NextResponse.json({
         ok: true,
@@ -253,60 +226,8 @@ export async function PATCH(req: NextRequest) {
           await prisma.reservation.delete({ where: { id } });
           results.push({ id, ok: true });
         } catch (e) {
-          results.push({
-            id,
-            ok: false,
-            error: e instanceof Error ? e.message : "delete failed",
-          });
+          results.push({ id, ok: false, error: e instanceof Error ? e.message : "delete failed" });
         }
-      }
-      await recordAdminActivity({
-        adminId: admin.id,
-        adminEmail: admin.email,
-        adminName: admin.name,
-        action: "RESERVATION_CLEANUP",
-        entity: "Reservation",
-        details: { count: results.filter((x) => x.ok).length },
-      }).catch(() => null);
-      return NextResponse.json({
-        ok: true,
-        results,
-        okCount: results.filter((x) => x.ok).length,
-      });
-    }
-
-    if (action === "ACCEPT") {
-      const id = ids[0];
-      const reservation = await prisma.reservation.findUnique({ where: { id } });
-      if (!reservation) return NextResponse.json({ error: "Not found" }, { status: 404 });
-      if (reservation.status !== "PENDING") {
-        return NextResponse.json(
-          { error: `Only PENDING can be accepted (now ${reservation.status})` },
-          { status: 400 }
-        );
-      }
-      await prisma.reservation.update({
-        where: { id },
-        data: { status: "CONFIRMED" },
-      });
-      await recordAdminActivity({
-        adminId: admin.id,
-        adminEmail: admin.email,
-        adminName: admin.name,
-        action: "RESERVATION_ACCEPT",
-        entity: "Reservation",
-        entityId: id,
-      }).catch(() => null);
-      return NextResponse.json({ ok: true, message: "Reservation accepted", status: "CONFIRMED" });
-    }
-
-    if (action === "CANCEL") {
-      const reason = String(body.reason || "Cancelled by admin").trim();
-      const refundMode =
-        String(body.refundMode || "DEDUCT_10").toUpperCase() === "FULL" ? "FULL" : "DEDUCT_10";
-      const results = [];
-      for (const id of ids) {
-        results.push(await cancelOne(admin, id, reason, refundMode));
       }
       return NextResponse.json({
         ok: true,
