@@ -1,12 +1,10 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
-import { getSession } from "@/lib/auth";
 import { runMaintenance } from "@/lib/maintenance";
+import { requireAdminSession } from "@/lib/admin-guard";
 
 async function requireAdmin() {
-  const session = await getSession();
-  if (!session || session.role !== "ADMIN") return null;
-  return session;
+  return requireAdminSession();
 }
 
 export async function GET(req: NextRequest) {
