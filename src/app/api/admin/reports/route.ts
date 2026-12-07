@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
-import { getSession } from "@/lib/auth";
+import { requireAdminApi } from "@/lib/admin-guard";
 
 export const dynamic = "force-dynamic";
 
@@ -31,33 +31,21 @@ function buildBuckets(period: Period, year: number): { key: string; label: strin
     for (let q = 0; q < 4; q++) {
       const start = new Date(year, q * 3, 1, 0, 0, 0, 0);
       const end = new Date(year, q * 3 + 3, 0, 23, 59, 59, 999);
-      buckets.push({
-        key: `${year}-Q${q + 1}`,
-        label: labels[q],
-        start,
-        end,
-      });
+      buckets.push({ key: `${year}-Q${q + 1}`, label: labels[q], start, end });
     }
   } else {
     for (let y = year - 4; y <= year; y++) {
       const start = new Date(y, 0, 1, 0, 0, 0, 0);
       const end = new Date(y, 11, 31, 23, 59, 59, 999);
-      buckets.push({
-        key: String(y),
-        label: String(y),
-        start,
-        end,
-      });
+      buckets.push({ key: String(y), label: String(y), start, end });
     }
   }
   return buckets;
 }
 
 export async function GET(req: NextRequest) {
-  const session = await getSession();
-  if (!session || session.role !== "ADMIN") {
-    return NextResponse.json({ error: "Admin only" }, { status: 403 });
-  }
+  const { error } = await requireAdminApi();
+  if (error) return error;
 
   try {
     const sp = new URL(req.url).searchParams;
@@ -82,7 +70,7 @@ export async function GET(req: NextRequest) {
       }),
       prisma.reservation.findMany({
         where: { createdAt: { gte: rangeStart, lte: rangeEnd } },
-        select: { status: true, createdAt: true, installmentTotal: true, installmentPaid: true },
+        select: { status: true, createdAt: true },
         take: 5000,
       }),
       prisma.user.findMany({
