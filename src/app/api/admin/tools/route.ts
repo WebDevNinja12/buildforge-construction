@@ -1,14 +1,12 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
-import { getSession } from "@/lib/auth";
 import { healSchema } from "@/lib/schema-heal";
+import { requireAdminSession } from "@/lib/admin-guard";
 
 export const dynamic = "force-dynamic";
 
 async function requireAdmin() {
-  const session = await getSession();
-  if (!session || session.role !== "ADMIN") return null;
-  return session;
+  return requireAdminSession();
 }
 
 function imagesJson(body: Record<string, unknown>) {
