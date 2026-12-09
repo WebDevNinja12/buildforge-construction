@@ -22,8 +22,8 @@ function safeEqual(a: string, b: string) {
 
 /**
  * Central admin portal SSO.
- * URL: /api/admin/central-sso?exp=...&sig=...
- * Token is HMAC of exp using ADMIN_SERVICE_KEY; valid for a few minutes.
+ * Called via portal rewrite: https://portal/api/admin/central-sso?exp=&sig=
+ * Sets Construction session cookie (on portal domain when proxied) and redirects to /admin.
  */
 export async function GET(req: NextRequest) {
   const secret = process.env.ADMIN_SERVICE_KEY;
@@ -67,6 +67,18 @@ export async function GET(req: NextRequest) {
 
   await setSession({ id: admin.id, role: "ADMIN" });
 
-  const dest = new URL("/admin", req.nextUrl.origin);
-  return NextResponse.redirect(dest);
+  // Prefer central portal host so reverse-proxied deployments stay on the portal domain
+  const portal = (process.env.CENTRAL_ADMIN_URL || "").replace(/\/$/, "");
+  const forwardedHost = req.headers.get("x-forwarded-host");
+  const proto = req.headers.get("x-forwarded-proto") || "https";
+
+  if (portal) {
+    return NextResponse.redirect(`${portal}/admin`);
+  }
+
+  if (forwardedHost && !forwardedHost.includes("buildforge-construction")) {
+    return NextResponse.redirect(`${proto}://${forwardedHost}/admin`);
+  }
+
+  return NextResponse.redirect(new URL("/admin", req.nextUrl.origin));
 }
