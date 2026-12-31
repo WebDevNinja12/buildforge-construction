@@ -3,7 +3,7 @@
 import { useEffect } from "react";
 import Link from "next/link";
 
-export default function Error({
+export default function GlobalError({
   error,
   reset,
 }: {
@@ -11,37 +11,27 @@ export default function Error({
   reset: () => void;
 }) {
   useEffect(() => {
-    console.error("Page error:", error);
+    console.error("[ui-error]", error?.message, error?.digest);
   }, [error]);
 
   return (
-    <div className="min-h-[60vh] flex items-center justify-center px-4 bg-slate-50">
-      <div className="max-w-md w-full bg-white border rounded-2xl p-6 text-center shadow-sm">
-        <h1 className="text-xl font-bold text-construction-dark">Something went wrong</h1>
-        <p className="text-sm text-slate-600 mt-2">
-          Try again. If this keeps happening, go back to your dashboard.
-        </p>
-        <div className="mt-6 flex flex-col sm:flex-row gap-2 justify-center">
-          <button
-            type="button"
-            onClick={() => reset()}
-            className="min-h-[44px] px-4 py-2 rounded-xl bg-primary-600 text-white text-sm font-semibold"
-          >
-            Retry
-          </button>
-          <Link
-            href="/dashboard"
-            className="min-h-[44px] inline-flex items-center justify-center px-4 py-2 rounded-xl border text-sm font-semibold"
-          >
-            Back to Dashboard
-          </Link>
-          <Link
-            href="/admin"
-            className="min-h-[44px] inline-flex items-center justify-center px-4 py-2 rounded-xl border text-sm font-semibold text-slate-600"
-          >
-            Admin
-          </Link>
-        </div>
+    <div className="min-h-[50vh] flex flex-col items-center justify-center gap-4 px-4 text-center">
+      <h1 className="text-xl font-semibold text-slate-900">Something went wrong</h1>
+      <p className="text-sm text-slate-600 max-w-md">
+        Please try again. Support reference:{" "}
+        <code className="text-xs bg-slate-100 px-1 rounded">{error?.digest || "unknown"}</code>
+      </p>
+      <div className="flex flex-wrap gap-2 justify-center">
+        <button
+          type="button"
+          onClick={() => reset()}
+          className="rounded-lg bg-slate-900 text-white text-sm px-4 py-2"
+        >
+          Try again
+        </button>
+        <Link href="/" className="rounded-lg border border-slate-300 text-sm px-4 py-2">
+          Home
+        </Link>
       </div>
     </div>
   );

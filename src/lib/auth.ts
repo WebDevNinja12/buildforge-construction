@@ -5,9 +5,18 @@ import { prisma } from "@/lib/prisma";
 import { healSchema } from "@/lib/schema-heal";
 import type { AccountType, ContactPerson, DirectorInput } from "@/lib/registration";
 
-const JWT_SECRET = new TextEncoder().encode(
-  process.env.JWT_SECRET || "hama-construction-dev-secret-change-me"
-);
+function resolveJwtSecret(): Uint8Array {
+  const secret = process.env.JWT_SECRET?.trim();
+  if (secret && secret.length >= 16) {
+    return new TextEncoder().encode(secret);
+  }
+  if (process.env.NODE_ENV === "production") {
+    // Fail closed: never sign/verify with a known default in production
+    throw new Error("JWT_SECRET must be set to a strong value (16+ chars) in production");
+  }
+  console.warn("[auth] JWT_SECRET missing — using insecure dev-only secret");
+  return new TextEncoder().encode("hama-construction-dev-secret-change-me");
+}
 
 export const SESSION_COOKIE = "hama_session";
 
@@ -21,7 +30,6 @@ export interface SessionUser {
 }
 
 export const DEFAULT_ADMIN_EMAIL = "hamaconstruction01@gmail.com";
-export const DEFAULT_ADMIN_PASSWORD = "HamaAdmin2026!";
 
 const LEGACY_ADMIN_EMAILS = [
   "admin@hamaconstruction.com",
@@ -38,6 +46,7 @@ export async function verifyPassword(password: string, hash: string): Promise<bo
 }
 
 export async function createToken(user: Pick<SessionUser, "id" | "role">): Promise<string> {
+  const JWT_SECRET = resolveJwtSecret();
   return new SignJWT({ id: user.id, role: user.role, sub: user.id })
     .setProtectedHeader({ alg: "HS256" })
     .setIssuedAt()
@@ -47,6 +56,7 @@ export async function createToken(user: Pick<SessionUser, "id" | "role">): Promi
 
 export async function verifyToken(token: string): Promise<{ sub: string; role: string } | null> {
   try {
+    const JWT_SECRET = resolveJwtSecret();
     const { payload } = await jwtVerify(token, JWT_SECRET);
     const sub = String(payload.sub || payload.id || "");
     const role = String(payload.role || "");
@@ -106,14 +116,21 @@ export async function clearSession() {
   cookieStore.delete("session");
 }
 
+/**
+ * Ensure an admin row exists. In production, ADMIN_PASSWORD must be set explicitly
+ * — no hardcoded default password is used.
+ */
 export async function ensureAdminFromEnv(): Promise<boolean> {
   const email = (process.env.ADMIN_EMAIL || DEFAULT_ADMIN_EMAIL).trim().toLowerCase();
-  const password = process.env.ADMIN_PASSWORD || DEFAULT_ADMIN_PASSWORD;
+  const password = process.env.ADMIN_PASSWORD?.trim();
   try {
     const existing = await prisma.user.findUnique({ where: { email } });
     if (existing) {
       if (existing.role !== "ADMIN") {
-        await prisma.user.update({ where: { id: existing.id }, data: { role: "ADMIN", status: "APPROVED" } });
+        await prisma.user.update({
+          where: { id: existing.id },
+          data: { role: "ADMIN", status: "APPROVED" },
+        });
       }
       return true;
     }
@@ -122,17 +139,32 @@ export async function ensureAdminFromEnv(): Promise<boolean> {
       if (u) {
         await prisma.user.update({
           where: { id: u.id },
-          data: { email, role: "ADMIN", status: "APPROVED", verificationStatus: "VERIFIED" },
+          data: {
+            email,
+            role: "ADMIN",
+            status: "APPROVED",
+            verificationStatus: "VERIFIED",
+          },
         });
         return true;
       }
+    }
+    if (!password || password.length < 8) {
+      if (process.env.NODE_ENV === "production") {
+        console.error(
+          "[auth] ADMIN_PASSWORD not set — refusing to create admin with a default password"
+        );
+        return false;
+      }
+      console.warn("[auth] ADMIN_PASSWORD missing — admin bootstrap skipped in dev");
+      return false;
     }
     const hashed = await hashPassword(password);
     await prisma.user.create({
       data: {
         email,
         password: hashed,
-        name: "Hama Admin",
+        name: process.env.ADMIN_NAME || "Hama Admin",
         role: "ADMIN",
         status: "APPROVED",
         verificationStatus: "VERIFIED",

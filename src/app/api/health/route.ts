@@ -1,41 +1,51 @@
-import { NextResponse } from "next/server";
+import { NextRequest, NextResponse } from "next/server";
 import { prisma, getDatabaseUrlStatus } from "@/lib/prisma";
 import { blobStatus } from "@/lib/media";
-import { healSchema } from "@/lib/schema-heal";
 
 export const dynamic = "force-dynamic";
 
-export async function GET() {
+/**
+ * GET /api/health
+ * Default: process + optional light DB ping (SELECT 1).
+ * ?deep=1: also reports blob config and DB URL shape (no schema heal — heal is not for monitors).
+ */
+export async function GET(req: NextRequest) {
+  const deep = req.nextUrl.searchParams.get("deep") === "1";
   const urlStatus = getDatabaseUrlStatus();
-  let db: { ok: boolean; userCount?: number; error?: string } = { ok: false };
-  let heal: string[] = [];
 
+  let db: { ok: boolean; ms?: number; error?: string } = { ok: false };
+  const t0 = Date.now();
   try {
-    heal = await healSchema();
+    await prisma.$queryRaw`SELECT 1`;
+    db = { ok: true, ms: Date.now() - t0 };
   } catch (e) {
-    heal = [e instanceof Error ? e.message : "heal failed"];
+    db = {
+      ok: false,
+      ms: Date.now() - t0,
+      error: e instanceof Error ? e.message : "db error",
+    };
   }
 
-  try {
-    const userCount = await prisma.user.count();
-    db = { ok: true, userCount };
-  } catch (e) {
-    db = { ok: false, error: e instanceof Error ? e.message : String(e) };
-  }
-
-  const blob = blobStatus();
-
-  return NextResponse.json({
+  const body: Record<string, unknown> = {
     ok: db.ok,
-    buildId: "hama-2026-11-04-reserve-heal",
-    databaseUrl: urlStatus,
+    service: "hama-construction",
+    ts: Date.now(),
     db,
-    schemaHeal: {
-      total: heal.length,
-      ok: heal.filter((h) => h === "ok").length,
-      sample: heal.filter((h) => h !== "ok").slice(0, 5),
-    },
-    blob,
-    note: "Asset.image and Reservation payment columns healed for reservations.",
+  };
+
+  if (deep) {
+    body.databaseUrl = {
+      hasUrl: urlStatus.hasUrl,
+      looksLikePostgres: urlStatus.looksLikePostgres,
+      isPoolerHost: urlStatus.isPoolerHost,
+      hasConnectionLimit: urlStatus.hasConnectionLimit,
+      envName: urlStatus.envName,
+    };
+    body.blob = blobStatus();
+  }
+
+  return NextResponse.json(body, {
+    status: db.ok ? 200 : 503,
+    headers: { "Cache-Control": "no-store" },
   });
 }
