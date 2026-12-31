@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import bcrypt from "bcryptjs";
 import { placeRegistrationCooldown } from "@/lib/registration-cooldown";
-import { requireAdminApi } from "@/lib/admin-guard";
+import { requireAdminApi, isPortalServiceRequest } from "@/lib/admin-guard";
 
 async function requireAdmin() {
   const { error, session } = await requireAdminApi();
@@ -37,6 +37,31 @@ async function wipeClientData(userId: string) {
   await prisma.user.delete({ where: { id: userId } });
 }
 
+const clientSelect = {
+  id: true,
+  email: true,
+  name: true,
+  phone: true,
+  role: true,
+  status: true,
+  verificationStatus: true,
+  verificationNote: true,
+  approvedAt: true,
+  verifiedAt: true,
+  archivedAt: true,
+  archiveReason: true,
+  deletedAt: true,
+  createdAt: true,
+  clientType: true,
+  _count: {
+    select: { reservations: true, payments: true, documents: true },
+  },
+} as const;
+
+/**
+ * Enterprise clients API for portal + native admin.
+ * Auth: admin session cookie OR x-admin-service-key.
+ */
 export async function GET(req: NextRequest) {
   const admin = await requireAdmin();
   if (!admin) return NextResponse.json({ error: "Admin only" }, { status: 403 });
@@ -45,8 +70,9 @@ export async function GET(req: NextRequest) {
   const q = (searchParams.get("q") || "").trim().toLowerCase();
   const status = searchParams.get("status");
   const includeArchived = searchParams.get("includeArchived") === "1";
+  const format = searchParams.get("format"); // enterprise | raw
 
-  const where: any = { role: "CLIENT" };
+  const where: Record<string, unknown> = { role: "CLIENT" };
   if (!includeArchived && status !== "ARCHIVED") {
     where.deletedAt = null;
   }
@@ -81,29 +107,22 @@ export async function GET(req: NextRequest) {
   }
 
   const users = await prisma.user.findMany({
-    where,
+    where: where as any,
     orderBy: { createdAt: "desc" },
-    select: {
-      id: true,
-      email: true,
-      name: true,
-      phone: true,
-      role: true,
-      status: true,
-      verificationStatus: true,
-      verificationNote: true,
-      approvedAt: true,
-      verifiedAt: true,
-      archivedAt: true,
-      archiveReason: true,
-      deletedAt: true,
-      createdAt: true,
-      _count: {
-        select: { reservations: true, payments: true, documents: true },
-      },
-    },
+    select: clientSelect,
   });
 
+  // Portal prefers a plain array; enterprise wrapper available via ?format=enterprise
+  if (format === "enterprise" || (await isPortalServiceRequest()) === false && format === "envelope") {
+    return NextResponse.json({
+      ok: true,
+      source: "buildforge-construction",
+      count: users.length,
+      users,
+    });
+  }
+
+  // Default: array (portal clients page expects Array.isArray(data))
   return NextResponse.json(users);
 }
 

@@ -1,7 +1,12 @@
 import { NextRequest, NextResponse } from "next/server";
 import { createHmac, timingSafeEqual } from "crypto";
 import { prisma } from "@/lib/prisma";
-import { setSession, ensureAdminFromEnv, DEFAULT_ADMIN_EMAIL } from "@/lib/auth";
+import {
+  createToken,
+  ensureAdminFromEnv,
+  DEFAULT_ADMIN_EMAIL,
+  SESSION_COOKIE,
+} from "@/lib/auth";
 
 export const dynamic = "force-dynamic";
 export const revalidate = 0;
@@ -36,13 +41,16 @@ function jsonError(message: string, status: number) {
 
 /**
  * Central portal SSO → Construction admin session → /admin
- * Query: exp (ms timestamp), nonce (string), sig = HMAC(exp.nonce)
- * Legacy: sig = HMAC(exp) still accepted for old links
+ * Query: exp, nonce, sig = HMAC-SHA256(exp.nonce, ADMIN_SERVICE_KEY)
+ * Parity with hama-logistics /api/admin/central-sso
  */
 export async function GET(req: NextRequest) {
-  const secret = process.env.ADMIN_SERVICE_KEY;
+  const secret = process.env.ADMIN_SERVICE_KEY?.trim();
   if (!secret) {
-    return jsonError("ADMIN_SERVICE_KEY not configured on Construction", 500);
+    return jsonError(
+      "ADMIN_SERVICE_KEY not configured on Construction. Set the same value as the portal and redeploy.",
+      500
+    );
   }
 
   const sp = req.nextUrl.searchParams;
@@ -59,15 +67,16 @@ export async function GET(req: NextRequest) {
     return jsonError("Invalid token", 401);
   }
 
-  // Allow 2 minutes clock skew
   if (Date.now() > expNum + 2 * 60 * 1000) {
-    return jsonError("Token expired — click Open Construction admin again from the portal", 401);
+    return jsonError(
+      "Token expired — click Open Construction admin again from the portal",
+      401
+    );
   }
 
   const payload = nonce ? `${exp}.${nonce}` : exp;
   const expected = sign(payload, secret);
   if (!safeEqual(expected, sig)) {
-    // Try legacy signature (exp only) for older portal builds
     const legacy = sign(exp, secret);
     if (!safeEqual(legacy, sig)) {
       return jsonError(
@@ -96,9 +105,17 @@ export async function GET(req: NextRequest) {
     );
   }
 
-  await setSession({ id: admin.id, role: "ADMIN" });
-
+  // Attach session on the redirect response (cookies() alone can miss redirect responses)
+  const token = await createToken({ id: admin.id, role: "ADMIN" });
   const res = NextResponse.redirect(new URL("/admin", req.nextUrl.origin));
+  res.cookies.set(SESSION_COOKIE, token, {
+    httpOnly: true,
+    secure: process.env.NODE_ENV === "production",
+    sameSite: "lax",
+    path: "/",
+    maxAge: 60 * 60 * 8,
+  });
   res.headers.set("Cache-Control", "no-store, no-cache, must-revalidate, max-age=0");
+  res.headers.set("Pragma", "no-cache");
   return res;
 }
